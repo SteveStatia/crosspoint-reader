@@ -3,6 +3,7 @@
 #include <HalStorage.h>
 #include <KOReaderCredentialStore.h>
 #include <Logging.h>
+#include <ProgressComparison.h>
 #include <ProgressMapper.h>
 
 #include <memory>
@@ -19,6 +20,22 @@ struct SleepBook {
 };
 // Lives only between the reader's pre-sleep hook and syncOnSleep().
 std::optional<SleepBook> sleepBook;
+
+CrossPointPosition mapRemoteProgress(const std::shared_ptr<Epub>& epub, GfxRenderer& renderer,
+                                     const KOReaderProgress& progress, const int currentSpineIndex,
+                                     const int totalPagesInCurrentSpine) {
+  const SavedProgressPosition koPos = {progress.progress, progress.percentage};
+  CrossPointPosition mapped =
+      ProgressMapper::toCrossPoint(epub, koPos, renderer, currentSpineIndex, totalPagesInCurrentSpine);
+  if (!mapped.hasVisibleTextOffset && progress.position.has_value()) {
+    // Skip re-resolving the XPath toCrossPoint already tried.
+    const bool sameXPath = progress.position->xpath == progress.progress;
+    if (const auto richMapped = ProgressMapper::fromRichPosition(epub, *progress.position, renderer, sameXPath)) {
+      mapped = *richMapped;
+    }
+  }
+  return mapped;
+}
 }  // namespace
 
 KOReaderProgress syncEngine::localProgress(const std::string& documentHash, const std::string& bookPath, Epub* epub,
@@ -74,6 +91,27 @@ KOReaderProgress syncEngine::localProgress(const std::string& documentHash, cons
     progress.metadata = std::move(meta);
   }
   return progress;
+}
+
+CrossPointPosition syncEngine::resolveRemotePosition(const std::shared_ptr<Epub>& epub, GfxRenderer& renderer,
+                                                     KOReaderProgress& primary,
+                                                     const std::optional<KOReaderProgress>& alternate,
+                                                     const int currentSpineIndex, const int totalPagesInCurrentSpine) {
+  CrossPointPosition resolved =
+      mapRemoteProgress(epub, renderer, primary, currentSpineIndex, totalPagesInCurrentSpine);
+  if (alternate.has_value()) {
+    const CrossPointPosition alternatePos =
+        mapRemoteProgress(epub, renderer, *alternate, currentSpineIndex, totalPagesInCurrentSpine);
+    if (selectRemoteRecord(resolved, primary.percentage, alternatePos, alternate->percentage) ==
+        RemoteRecordChoice::Alternate) {
+      primary = *alternate;
+      resolved = alternatePos;
+      LOG_DBG("SYNC", "Selected alternate remote record after mapped-position comparison");
+    } else {
+      LOG_DBG("SYNC", "Kept primary remote record after mapped-position comparison");
+    }
+  }
+  return resolved;
 }
 
 void syncEngine::noteSleepBook(const std::string& bookPath, const CrossPointPosition& position) {

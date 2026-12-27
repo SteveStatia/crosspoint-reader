@@ -5,9 +5,42 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <string>
 
 namespace ProgressFile {
+
+struct SavedProgress {
+  int spineIndex = 0;
+  int pageNumber = 0;
+  int totalPages = 0;
+  bool hasTotalPages = false;
+  std::optional<uint32_t> visibleTextOffset;
+};
+
+inline bool read(const std::string& cachePath, SavedProgress& out) {
+  HalFile f;
+  if (!Storage.openFileForRead("PRG", cachePath + "/progress.bin", f)) return false;
+  uint8_t data[10];
+  const int dataSize = f.read(data, sizeof(data));
+  if (dataSize != 4 && dataSize != 6 && dataSize != 10) return false;
+  out = {};
+  out.spineIndex = data[0] + (data[1] << 8);
+  out.pageNumber = data[2] + (data[3] << 8);
+  if (out.pageNumber == UINT16_MAX) {
+    LOG_DBG("PRG", "Ignoring stale last-page sentinel from progress cache");
+    out.pageNumber = 0;
+  }
+  if (dataSize == 6 || dataSize == 10) {
+    out.totalPages = data[4] + (data[5] << 8);
+    out.hasTotalPages = true;
+  }
+  if (dataSize == 10) {
+    out.visibleTextOffset = static_cast<uint32_t>(data[6]) | (static_cast<uint32_t>(data[7]) << 8) |
+                            (static_cast<uint32_t>(data[8]) << 16) | (static_cast<uint32_t>(data[9]) << 24);
+  }
+  return true;
+}
 
 // Writes `len` bytes of reader progress to `<cachePath>/progress.bin` without
 // ever leaving the canonical file half-written.

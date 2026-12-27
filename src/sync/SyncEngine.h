@@ -2,6 +2,8 @@
 
 #include <KOReaderSyncClient.h>
 
+#include <cstdint>
+#include <memory>
 #include <optional>
 #include <string>
 
@@ -47,6 +49,27 @@ KOReaderSyncClient::Error push(const KOReaderProgress& progress);
 // the metadata then carries the filename only.
 KOReaderProgress localProgress(const std::string& documentHash, const std::string& bookPath, Epub* epub,
                                const CrossPointPosition& position, const SavedProgressPosition& saved);
+
+CrossPointPosition resolveRemotePosition(const std::shared_ptr<Epub>& epub, GfxRenderer& renderer,
+                                         KOReaderProgress& primary, const std::optional<KOReaderProgress>& alternate,
+                                         int currentSpineIndex, int totalPagesInCurrentSpine);
+
+struct AutoWifiOptions {
+  uint8_t minBatteryPct = 20;
+  uint16_t scanMsPerChannel = 300;
+  unsigned long joinTimeoutMs = 10000;
+  bool alwaysScan = false;
+  bool showPopup = false;
+};
+
+struct AutoWifiResult {
+  bool connected = false;
+  bool attempted = false;
+  bool popupShown = false;
+};
+
+AutoWifiResult joinSavedWifi(GfxRenderer& renderer, const AutoWifiOptions& options);
+void disconnectWifi();
 
 // Sync On Sleep. The reader records its book and position before sleep starts;
 // syncOnSleep() runs after the reader has closed, when its memory is free.

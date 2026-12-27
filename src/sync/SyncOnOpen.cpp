@@ -4,29 +4,21 @@
 #include <FsHelpers.h>
 #include <GfxRenderer.h>
 #include <HalPowerManager.h>
-#include <HalStorage.h>
-#include <I18n.h>
 #include <KOReaderCredentialStore.h>
 #include <Logging.h>
 #include <ProgressComparison.h>
-#include <ProgressMapper.h>
-#include <TrustedTime.h>
-#include <WiFi.h>
 
 #include <algorithm>
-#include <climits>
 #include <cstdint>
 #include <memory>
 #include <optional>
 #include <string>
-#include <utility>
 #include <vector>
 
 #include "SyncEngine.h"
-#include "WifiCredentialStore.h"
 #include "activities/RenderLock.h"
 #include "activities/reader/EpubReaderUtils.h"
-#include "components/UITheme.h"
+#include "activities/reader/ProgressFile.h"
 
 namespace {
 constexpr uint8_t OPEN_SYNC_MIN_BATTERY_PCT = 5;
@@ -63,127 +55,28 @@ struct OpenSyncSession {
 
 OpenSyncSession openSyncSession;
 
-std::vector<WifiCredential> pickOpenNetworks() {
-  const int16_t found = WiFi.scanNetworks(false, false, false, OPEN_SYNC_SCAN_MS_PER_CHANNEL);
-  const std::string last = WIFI_STORE.getLastConnectedSsid();
-  std::vector<std::pair<int32_t, WifiCredential>> inRange;
-  for (int16_t i = 0; i < found; i++) {
-    auto cred = WIFI_STORE.findCredential(WiFi.SSID(i).c_str());
-    if (!cred) continue;
-    const int32_t rssi = cred->ssid == last ? INT32_MAX : WiFi.RSSI(i);
-    const auto same = std::find_if(inRange.begin(), inRange.end(),
-                                   [&](const auto& entry) { return entry.second.ssid == cred->ssid; });
-    if (same == inRange.end()) {
-      inRange.emplace_back(rssi, std::move(*cred));
-    } else if (rssi > same->first) {
-      same->first = rssi;
-    }
-  }
-  WiFi.scanDelete();
-
-  std::vector<WifiCredential> picked;
-  for (size_t i = 0; i < inRange.size() && i < 2; i++) {
-    const auto best = std::max_element(inRange.begin(), inRange.end(),
-                                       [](const auto& a, const auto& b) { return a.first < b.first; });
-    picked.push_back(std::move(best->second));
-    best->first = INT32_MIN;
-  }
-  return picked;
-}
-
-bool joinWifiForOpen() {
-  WiFi.mode(WIFI_STA);
-  WiFi.persistent(false);
-  const std::vector<WifiCredential> networks = pickOpenNetworks();
-  if (networks.empty()) {
-    LOG_INF("SYNC", "Sync on open skipped: no saved network in range");
-    return false;
-  }
-
-  WiFi.setScanMethod(WIFI_ALL_CHANNEL_SCAN);
-  WiFi.setSortMethod(WIFI_CONNECT_AP_BY_SIGNAL);
-  for (const WifiCredential& network : networks) {
-    LOG_INF("SYNC", "Sync on open: joining %s", network.ssid.c_str());
-    WiFi.disconnect(true, true);
-    delay(100);
-    WiFi.begin(network.ssid.c_str(), network.password.c_str());
-    const unsigned long joinDeadline = millis() + OPEN_SYNC_JOIN_TIMEOUT_MS;
-    while (WiFi.status() != WL_CONNECTED && static_cast<long>(joinDeadline - millis()) > 0) {
-      delay(100);
-    }
-    if (WiFi.status() == WL_CONNECTED) return true;
-    LOG_INF("SYNC", "Sync on open: join of %s timed out (status %d)", network.ssid.c_str(),
-            static_cast<int>(WiFi.status()));
-  }
-  return false;
-}
-
-void tearDownOpenWifi() {
-  if (WiFi.getMode() != WIFI_MODE_NULL) {
-    WiFi.disconnect(true);
-    WiFi.mode(WIFI_OFF);
-  }
-}
-
 bool loadLocalOpenPosition(const std::shared_ptr<Epub>& epub, CrossPointPosition& localPos, float& localPercentage) {
-  bool progressLoaded = false;
-  int spineIndex = 0;
-  int pageNumber = 0;
-  int totalPages = 0;
-  std::optional<uint32_t> visibleOffset;
-
-  HalFile f;
-  if (Storage.openFileForRead("SYNC", epub->getCachePath() + "/progress.bin", f)) {
-    uint8_t data[10];
-    const int dataSize = f.read(data, sizeof(data));
-    if (dataSize == 4 || dataSize == 6 || dataSize == 10) {
-      spineIndex = data[0] + (data[1] << 8);
-      pageNumber = data[2] + (data[3] << 8);
-      if (pageNumber == UINT16_MAX) pageNumber = 0;
-      progressLoaded = spineIndex >= 0 && spineIndex < epub->getSpineItemsCount();
-    }
-    if (progressLoaded && (dataSize == 6 || dataSize == 10)) {
-      totalPages = data[4] + (data[5] << 8);
-    }
-    if (progressLoaded && dataSize == 10) {
-      visibleOffset = static_cast<uint32_t>(data[6]) | (static_cast<uint32_t>(data[7]) << 8) |
-                      (static_cast<uint32_t>(data[8]) << 16) | (static_cast<uint32_t>(data[9]) << 24);
-    }
-  }
-
-  if (!progressLoaded) {
+  ProgressFile::SavedProgress saved;
+  if (!ProgressFile::read(epub->getCachePath(), saved) || saved.spineIndex < 0 ||
+      saved.spineIndex >= epub->getSpineItemsCount()) {
     localPos = {0, 0, 0};
     localPercentage = 0.0f;
     return false;
   }
 
-  localPos = {spineIndex, pageNumber, totalPages};
+  localPos = {saved.spineIndex, saved.pageNumber, saved.totalPages};
   localPos.hasResolvedSpineIndex = true;
-  localPos.hasMappedPage = totalPages > 0;
-  if (visibleOffset.has_value()) {
-    localPos.visibleTextOffset = *visibleOffset;
+  localPos.hasMappedPage = saved.totalPages > 0;
+  if (saved.visibleTextOffset.has_value()) {
+    localPos.visibleTextOffset = *saved.visibleTextOffset;
     localPos.hasVisibleTextOffset = true;
   }
   const float intra =
-      (totalPages > 1) ? std::clamp(static_cast<float>(pageNumber) / static_cast<float>(totalPages - 1), 0.0f, 1.0f)
-                       : 0.0f;
-  localPercentage = epub->calculateProgress(spineIndex, intra);
+      (saved.totalPages > 1)
+          ? std::clamp(static_cast<float>(saved.pageNumber) / static_cast<float>(saved.totalPages - 1), 0.0f, 1.0f)
+          : 0.0f;
+  localPercentage = epub->calculateProgress(saved.spineIndex, intra);
   return true;
-}
-
-CrossPointPosition mapRemoteOpenProgress(const std::shared_ptr<Epub>& epub, GfxRenderer& renderer,
-                                         const KOReaderProgress& progress, const int currentSpineIndex,
-                                         const int totalPagesInCurrentSpine) {
-  const SavedProgressPosition koPos = {progress.progress, progress.percentage};
-  CrossPointPosition mapped =
-      ProgressMapper::toCrossPoint(epub, koPos, renderer, currentSpineIndex, totalPagesInCurrentSpine);
-  if (!mapped.hasVisibleTextOffset && progress.position.has_value()) {
-    const bool sameXPath = progress.position->xpath == progress.progress;
-    if (const auto richMapped = ProgressMapper::fromRichPosition(epub, *progress.position, renderer, sameXPath)) {
-      mapped = *richMapped;
-    }
-  }
-  return mapped;
 }
 }  // namespace
 
@@ -196,34 +89,18 @@ syncEngine::OpenSyncOutcome syncEngine::syncOnOpen(const std::string& bookPath, 
     return outcome;
   }
 
-  uint16_t battery = 0;
-  if (powerManager.readBatteryPercentage(battery) && battery < OPEN_SYNC_MIN_BATTERY_PCT) {
-    LOG_INF("SYNC", "Sync on open skipped: battery %u%% is below %u%%", battery, OPEN_SYNC_MIN_BATTERY_PCT);
-    return outcome;
-  }
-
-  WIFI_STORE.loadFromFile();
-  if (WIFI_STORE.getCredentialCount() == 0) {
-    LOG_INF("SYNC", "Sync on open skipped: no saved Wi-Fi networks");
-    return outcome;
-  }
-
   HalPowerManager::Lock powerLock;
-  if (launchReason == ReaderLaunchReason::UserOpen) {
-    GUI.drawPopup(renderer, tr(STR_LOADING_POPUP));
-    outcome.popupShown = true;
-  }
-
-  if (!joinWifiForOpen()) {
-    openSyncSession.startWifiCooldown(millis());
-    tearDownOpenWifi();
+  const AutoWifiResult wifi = joinSavedWifi(renderer, {OPEN_SYNC_MIN_BATTERY_PCT, OPEN_SYNC_SCAN_MS_PER_CHANNEL,
+                                                     OPEN_SYNC_JOIN_TIMEOUT_MS, true,
+                                                     launchReason == ReaderLaunchReason::UserOpen});
+  outcome.popupShown = wifi.popupShown;
+  if (!wifi.connected) {
+    if (wifi.attempted) openSyncSession.startWifiCooldown(millis());
     return outcome;
   }
 
   outcome.networkUsed = true;
   openSyncSession.wifiRetryAfterMs = 0;
-  WiFi.setSleep(false);
-  trustedtime::startSync();
 
   Pull remote;
   {
@@ -233,7 +110,7 @@ syncEngine::OpenSyncOutcome syncEngine::syncOnOpen(const std::string& bookPath, 
 #endif
     remote = pull(bookPath, true);
   }
-  tearDownOpenWifi();
+  disconnectWifi();
 
   if (!remote.documentHash.empty() && remote.extensionsSynced &&
       (remote.result == KOReaderSyncClient::OK || remote.result == KOReaderSyncClient::NOT_FOUND)) {
@@ -261,16 +138,7 @@ syncEngine::OpenSyncOutcome syncEngine::syncOnOpen(const std::string& bookPath, 
   {
     RenderLock lock;
     GfxRenderer::FrameBufferLoan loan(renderer);
-    remotePos = mapRemoteOpenProgress(epub, renderer, remote.remote, hintSpine, hintTotalPages);
-    if (remote.alternate.has_value()) {
-      const CrossPointPosition alternatePos =
-          mapRemoteOpenProgress(epub, renderer, *remote.alternate, hintSpine, hintTotalPages);
-      if (selectRemoteRecord(remotePos, remote.remote.percentage, alternatePos, remote.alternate->percentage) ==
-          RemoteRecordChoice::Alternate) {
-        remote.remote = std::move(*remote.alternate);
-        remotePos = alternatePos;
-      }
-    }
+    remotePos = resolveRemotePosition(epub, renderer, remote.remote, remote.alternate, hintSpine, hintTotalPages);
   }
 
   if (compareProgress(localPos, localPercentage, remotePos, remote.remote.percentage) ==

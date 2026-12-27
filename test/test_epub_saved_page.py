@@ -12,6 +12,13 @@ def between(start, end):
     return start + source.split(start, 1)[1].split(end, 1)[0]
 
 
+progress_file = (ROOT / "src/activities/reader/ProgressFile.h").read_text()
+progress_read = (
+    "namespace ProgressFile {\nstruct SavedProgress {"
+    + progress_file.split("struct SavedProgress {", 1)[1].split("inline bool writeAtomic(", 1)[0].split("// Writes")[0]
+    + "}\n"
+)
+
 load = between("  bool progressLoaded = false;", "  // A finished book reopens on its last page.")
 save = between("bool EpubReaderActivity::saveProgress(", "void EpubReaderActivity::rememberCurrentContentOffset(")
 save_after_render = between("  if (currentSpineIndex != lastSavedSpineIndex ||", "  showPendingSyncSaveError();")
@@ -62,6 +69,7 @@ bool saveProgress(const Epub&, int spine, int page, int pages, std::optional<uin
   return true;
 }
 }  // namespace EpubReaderUtils
+""" + progress_read + r"""
 struct Section {
   int currentPage = 0;
   int pageCount = 10;
