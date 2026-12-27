@@ -16,7 +16,7 @@ namespace fui = freeink::ui;
 
 void catalogScreenHeader(UiAppHost::UiScreen& screen, const GfxRenderer& renderer, const char* title,
                          const CatalogHeaderButton& trailing, const CatalogHeaderButton& adjacent,
-                         const fui::ActionId backAction) {
+                         const fui::ActionId backAction, const CatalogHeaderButton& farAdjacent) {
   const auto& metrics = UITheme::getInstance().getMetrics();
   const auto& theme = screen.theme();
   fui::HeaderProps header;
@@ -62,7 +62,25 @@ void catalogScreenHeader(UiAppHost::UiScreen& screen, const GfxRenderer& rendere
   header.trailingStyles = fui::plainStyles(fui::Paint::solid(fui::Color::Black));
   header.sidePadding = theme.headerSidePadding;
   header.minTouchSize = theme.minTouchSize;
+  const bool hasTrailing = trailing.icon && trailing.action != fui::NO_ACTION;
+  const bool hasAdjacent = hasTrailing && adjacent.icon && adjacent.action != fui::NO_ACTION;
+  const bool hasFarAdjacent = hasAdjacent && farAdjacent.icon && farAdjacent.action != fui::NO_ACTION;
+  const int16_t btnSize = header.trailingSize > 0 ? header.trailingSize : static_cast<int16_t>(band.height - 8);
+  if (hasFarAdjacent) {
+    header.rightReserve = static_cast<int16_t>(header.rightReserve + btnSize + 4);
+  }
   fui::header(screen.frame(), band, header);
+  if (hasFarAdjacent) {
+    const int16_t trailingAnchor = static_cast<int16_t>(band.right() - 12);
+    const int16_t trailingY = static_cast<int16_t>(band.y + 4 + header.actionOffsetY);
+    fui::ButtonProps farBtn;
+    farBtn.icon = farAdjacent.icon;
+    farBtn.action = farAdjacent.action;
+    farBtn.styles = header.trailingStyles;
+    farBtn.minTouchSize = header.minTouchSize;
+    fui::button(screen.frame(),
+                fui::Rect{static_cast<int16_t>(trailingAnchor - 8 - btnSize * 3), trailingY, btnSize, btnSize}, farBtn);
+  }
   screen.setContentMarginFromScreen(UiAppHost::fullWidthContentMargin());
 }
 

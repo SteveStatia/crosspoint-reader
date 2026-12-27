@@ -22,6 +22,7 @@
 #include "components/CatalogScreens.h"
 #include "components/UIScale.h"
 #include "components/UITheme.h"
+#include "components/icons/libraryViewIcons.h"
 #include "components/icons/listIcons.h"
 #include "components/icons/search32.h"
 #include "fontIds.h"
@@ -74,7 +75,7 @@ const char* tabLabelFor(const int tab) {
 }  // namespace
 
 LibraryListActivity::LibraryListActivity(GfxRenderer& renderer, MappedInputManager& mappedInput)
-    : UiTabListActivity("Library", renderer, mappedInput, true) {
+    : UiTabListActivity("Library", renderer, mappedInput, true), shelfView(renderer) {
   // Three short tab labels: a full-slot pill would stretch across a third of
   // the screen, so cap it at the label plus padding (slots stay put).
   tabPillMaxPad = 16;
@@ -91,6 +92,9 @@ void LibraryListActivity::onEnter() {
   app.on(ACTION_SEARCH, &LibraryListActivity::searchActionTrampoline, this);
   app.on(ACTION_REBUILD, &LibraryListActivity::rebuildActionTrampoline, this);
   app.on(ACTION_BACK, &LibraryListActivity::backActionTrampoline, this);
+  app.on(ACTION_VIEW_MODE, &LibraryListActivity::viewModeActionTrampoline, this);
+  app.on(ACTION_SHELF_PAGE, &LibraryListActivity::shelfPageActionTrampoline, this);
+  shelfView.begin();
 
   // Recent is backed by the resident store. Prune before opening the index so
   // its persistence write never overlaps the long-lived index reader.
@@ -363,6 +367,7 @@ void LibraryListActivity::resetAfterRebuild() {
   // Sort positions, group starts, and pinned rows all point into the old order.
   applyFilter();
   resolvePinned();
+  shelfView.reset();
   auto& nav = activeNav();
   const int count = listCount();
   if (count == 0) {
@@ -389,6 +394,10 @@ void LibraryListActivity::promptRemoveRecentBook(const std::string& path, const 
     if (reopenIndex && !index.open(library::libraryIndexPath())) LOG_ERR("LIB", "cannot reopen library index");
     if (!result.isCancelled && RECENT_BOOKS.removeByPath(path)) {
       resolvePinned();
+      {
+        RenderLock lock(*this);
+        shelfView.reset();
+      }
       closeRouting();
       auto& nav = activeNav();
       const int count = listCount();
@@ -472,6 +481,10 @@ void LibraryListActivity::openSearch() {
     if (result.isCancelled) return;
     query = std::get<KeyboardResult>(result.data).text;
     applyFilter();
+    {
+      RenderLock lock(*this);
+      shelfView.reset();
+    }
     auto& nav = activeNav();
     if (!query.empty() && filteredCount == 0 && !degraded) {
       // Up from the tab bar reopens Search even with no results.
@@ -508,6 +521,10 @@ void LibraryListActivity::selectTab(const int index, const bool toggleIfActive) 
   applyFilter();
   activeTabIndex = index;
   refreshOverlap();
+  {
+    RenderLock lock(*this);
+    shelfView.reset();
+  }
   // Tab changes happen only while the bar owns focus. A tab's remembered row
   // must not pull focus back into the list after the switch.
   auto& nav = activeNav();
@@ -698,6 +715,10 @@ void LibraryListActivity::handleBackAction() {
   if (!query.empty()) {
     query.clear();
     applyFilter();
+    {
+      RenderLock lock(*this);
+      shelfView.reset();
+    }
     nav.selected = 0;
     nav.top = 0;
     requestUpdate();
@@ -722,6 +743,96 @@ void LibraryListActivity::backActionTrampoline(const fui::ActionEvent&, void* us
 
 void LibraryListActivity::rebuildActionTrampoline(const fui::ActionEvent&, void* user) {
   static_cast<LibraryListActivity*>(user)->promptRebuildIndex();
+}
+
+void LibraryListActivity::viewModeActionTrampoline(const fui::ActionEvent&, void* user) {
+  static_cast<LibraryListActivity*>(user)->cycleViewMode();
+}
+
+void LibraryListActivity::shelfPageActionTrampoline(const fui::ActionEvent& event, void* user) {
+  static_cast<LibraryListActivity*>(user)->stepShelfPage(event.value);
+}
+
+bool LibraryListActivity::isShelfMode() const {
+  return !groupsCollapsed && SETTINGS.libraryViewMode != CrossPointSettings::LIBRARY_VIEW_LIST;
+}
+
+LibraryShelfView::Mode LibraryListActivity::shelfMode() const {
+  return SETTINGS.libraryViewMode == CrossPointSettings::LIBRARY_VIEW_SPINE_SHELF
+             ? LibraryShelfView::Mode::SpineShelf
+             : LibraryShelfView::Mode::CoverShelf;
+}
+
+bool LibraryListActivity::entryPathFor(const int entry, std::string& path) {
+  path.clear();
+  if (entry < pinnedCount()) {
+    const RecentBook* book = storeBook(entry);
+    if (!book) return false;
+    path = book->path;
+    return true;
+  }
+  if (!index.isOpen()) return false;
+  const uint16_t ordinal = index.ordinalForRow(sortOrder, static_cast<uint16_t>(rowFor(entry)));
+  library::ClixRecord record{};
+  return ordinal != 0xFFFF && index.readRecord(ordinal, record) && index.readPath(record, path);
+}
+
+LibraryShelfView::Callbacks LibraryListActivity::makeShelfCallbacks() {
+  LibraryShelfView::Callbacks cb;
+  cb.totalBooks = [this]() { return bookRowCount(); };
+  cb.readMeta = [this](const int entry, LibraryShelfView::BookMeta& out) {
+    out.entry = entry;
+    if (!entryPathFor(entry, out.path)) return false;
+    return rowTextFor(entry, out.title, out.author);
+  };
+  cb.releaseIndexForSd = [this]() {
+    if (index.isOpen()) index.close();
+  };
+  cb.reopenIndexAfterSd = [this]() {
+    if (!index.isOpen() && !index.open(library::libraryIndexPath())) {
+      LOG_ERR("LIB", "cannot reopen library index after shelf IO");
+    }
+  };
+  return cb;
+}
+
+void LibraryListActivity::cycleViewMode() {
+  app.clearTapFlash();
+#if FREEINK_CAP_TOUCH
+  closeSwipeDelete();
+#endif
+  {
+    RenderLock lock(*this);
+    if (groupsCollapsed) {
+      groupsCollapsed = false;
+      activeNav() = expandedNav;
+    }
+    SETTINGS.libraryViewMode =
+        static_cast<uint8_t>((SETTINGS.libraryViewMode + 1) % CrossPointSettings::LIBRARY_VIEW_MODE_COUNT);
+    SETTINGS.saveToFile();
+    shelfView.reset();
+    if (isShelfMode()) {
+      shelfView.requestEntryVisible(selectedEntry());
+    } else {
+      auto& nav = activeNav();
+      nav.followOnBuild = true;
+    }
+  }
+  requestUpdate(true);
+}
+
+void LibraryListActivity::stepShelfPage(const int delta) {
+  app.clearTapFlash();
+  if (!isShelfMode()) return;
+  bool stepped = false;
+  {
+    RenderLock lock(*this);
+    stepped = shelfView.stepPage(shelfMode(), delta, bookRowCount());
+    if (stepped && !tabsFocused()) {
+      activeNav().selected = std::clamp(shelfView.firstVisibleEntry() + 1, 1, std::max(1, bookRowCount()));
+    }
+  }
+  if (stepped) requestUpdate();
 }
 
 // Title and author for one entry, read straight from the index. Only ever
@@ -765,6 +876,18 @@ bool LibraryListActivity::handleCustomInput() {
   if (lockNextBackRelease && mappedInput.wasReleased(MappedInputManager::Button::Back)) {
     lockNextBackRelease = false;
     return true;
+  }
+
+  if (isShelfMode()) {
+    const auto swipe = mappedInput.wasSwipe();
+    if (swipe == MappedInputManager::SwipeDir::Left || swipe == MappedInputManager::SwipeDir::Up) {
+      stepShelfPage(1);
+      return true;
+    }
+    if (swipe == MappedInputManager::SwipeDir::Right || swipe == MappedInputManager::SwipeDir::Down) {
+      stepShelfPage(-1);
+      return true;
+    }
   }
 
   return false;
@@ -817,11 +940,23 @@ void LibraryListActivity::navigateButtons() {
     navigationStartedOnTabs = tabsFocused();
   }
   buttonNavigator.onNextPress([this, count] {
-    if (count > 0) moveRingTo(ringPos() == count ? 1 : ringPos() + 1);
+    if (count > 0) {
+      const int nextRing = ringPos() == count ? 1 : ringPos() + 1;
+      if (isShelfMode()) {
+        RenderLock lock(*this);
+        shelfView.requestEntryVisible(nextRing - 1);
+      }
+      moveRingTo(nextRing);
+    }
   });
   buttonNavigator.onPreviousPress([this, count] {
     if ((!navigationStartedOnTabs || degraded) && count > 0) {
-      moveRingTo(ringPos() <= 1 ? count : ringPos() - 1);
+      const int prevRing = ringPos() <= 1 ? count : ringPos() - 1;
+      if (isShelfMode()) {
+        RenderLock lock(*this);
+        shelfView.requestEntryVisible(prevRing - 1);
+      }
+      moveRingTo(prevRing);
     }
   });
   // Search is an activation: defer it so holding Previous can still step tabs.
@@ -835,6 +970,8 @@ void LibraryListActivity::navigateButtons() {
     if (navigationStartedOnTabs) {
       activeNav().selected = 0;
       stepTab(1);
+    } else if (isShelfMode()) {
+      stepShelfPage(1);
     } else if (count > 0) {
       moveRingTo(ButtonNavigator::nextPageIndex(selectedEntry(), count, activeNav().pageRows()) + 1);
     }
@@ -843,6 +980,8 @@ void LibraryListActivity::navigateButtons() {
     if (navigationStartedOnTabs) {
       activeNav().selected = 0;
       stepTab(-1);
+    } else if (isShelfMode()) {
+      stepShelfPage(-1);
     } else if (count > 0) {
       moveRingTo(ButtonNavigator::previousPageIndex(selectedEntry(), count, activeNav().pageRows()) + 1);
     }
@@ -963,6 +1102,12 @@ void LibraryListActivity::formatAuthorHeading(const std::string& author, std::st
 }
 
 void LibraryListActivity::buildHeader(UiScreen& screen) {
+  const freeink::Icon& modeIcon =
+      SETTINGS.libraryViewMode == CrossPointSettings::LIBRARY_VIEW_COVER_SHELF
+          ? icon_view_covers_32
+          : (SETTINGS.libraryViewMode == CrossPointSettings::LIBRARY_VIEW_SPINE_SHELF ? icon_view_spines_32
+                                                                                      : icon_view_list_32);
+  const CatalogHeaderButton viewMode{fui::bitmapFromIcon(modeIcon), ACTION_VIEW_MODE};
   CatalogHeaderButton search;
   CatalogHeaderButton rebuild;
   if (!degraded) {
@@ -970,15 +1115,16 @@ void LibraryListActivity::buildHeader(UiScreen& screen) {
     // Button boards reach rebuild through the row options menu.
     if (mappedInput.hasTouch()) rebuild = {fui::bitmapFromIcon(icon_refresh_cw_32), ACTION_REBUILD};
   }
-  catalogScreenHeader(screen, renderer, headerTitle(), search, rebuild, ACTION_BACK);
+  catalogScreenHeader(screen, renderer, headerTitle(), viewMode, search, ACTION_BACK, rebuild);
 }
 
 void LibraryListActivity::buildScreen(UiScreen& screen) {
   const auto& metrics = UITheme::getInstance().getMetrics();
-  // The position readout owns the line above the hints; rows must not overlap
-  // it.
-  constexpr int READOUT_GAP = 4;  // the list's fold sits just above the readout's line box
-  const int16_t readoutReserved = static_cast<int16_t>(renderer.getLineHeight(SMALL_FONT_ID) + READOUT_GAP);
+  // The position readout owns the line above the hints in list view; shelf
+  // views show pagination inside their own bottom bar.
+  constexpr int READOUT_GAP = 4;
+  const int16_t readoutReserved =
+      isShelfMode() ? 0 : static_cast<int16_t>(renderer.getLineHeight(SMALL_FONT_ID) + READOUT_GAP);
   const Rect area = UITheme::getContentArea(renderer);
   const auto bottomInset = static_cast<int16_t>(renderer.getScreenHeight() - area.y - area.height);
   buildHeader(screen);
@@ -997,6 +1143,12 @@ void LibraryListActivity::buildScreen(UiScreen& screen) {
       message = tr(STR_LIBRARY_EMPTY);
     }
     screen.centeredText(message);
+    return;
+  }
+  if (isShelfMode()) {
+    const bool showSelection = !mappedInput.hasTouch() && !tabsFocused();
+    shelfView.build(screen, shelfMode(), selectedEntry(), showSelection, ACTION_ROW, ACTION_SHELF_PAGE,
+                    makeShelfCallbacks());
     return;
   }
   buildRows(screen);
@@ -1060,8 +1212,10 @@ void LibraryListActivity::render(RenderLock&& lock) {
 }
 
 void LibraryListActivity::drawFooter() {
-  drawPositionReadout();
-  drawHoldHelp();
+  if (!isShelfMode()) {
+    drawPositionReadout();
+    drawHoldHelp();
+  }
 
   const bool backGoesHome = tabsFocused() && !groupsCollapsed && query.empty();
   const char* backLabel = backGoesHome ? tr(STR_HOME) : tr(STR_BACK);

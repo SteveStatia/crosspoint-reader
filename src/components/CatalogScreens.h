@@ -18,11 +18,13 @@ struct CatalogHeaderButton {
 
 // Draw the unified themed header (status band, title, rule, and a back button
 // on touch boards) and reserve the button-hint band below the content.
-// `adjacent` sits to the left of `trailing` and needs it. The back button acts
-// as Button::Back unless backAction names an action the screen handles itself.
+// `adjacent` sits to the left of `trailing`, and `farAdjacent` sits to the left
+// of `adjacent`. The back button acts as Button::Back unless backAction names
+// an action the screen handles itself.
 void catalogScreenHeader(UiAppHost::UiScreen& screen, const GfxRenderer& renderer, const char* title,
                          const CatalogHeaderButton& trailing = {}, const CatalogHeaderButton& adjacent = {},
-                         freeink::ui::ActionId backAction = freeink::ui::NO_ACTION);
+                         freeink::ui::ActionId backAction = freeink::ui::NO_ACTION,
+                         const CatalogHeaderButton& farAdjacent = {});
 
 // One line of a centered message block; bold marks a heading line.
 struct CatalogLine {

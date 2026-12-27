@@ -9,6 +9,7 @@
 
 #include "RecentBooksStore.h"
 #include "activities/UiTabListActivity.h"
+#include "activities/library/LibraryShelfView.h"
 #include "components/OptionPopup.h"
 
 // One Library screen: every indexed book on the card shown by recency, title,
@@ -43,7 +44,9 @@ class LibraryListActivity final : public UiTabListActivity {
   void activateIndex(int index) override;
   void onRowLongPress(int index) override;
 #if FREEINK_CAP_TOUCH
-  bool canSwipeDelete(int index) const override { return !groupsCollapsed && index >= 0 && index < listCount(); }
+  bool canSwipeDelete(int index) const override {
+    return !isShelfMode() && !groupsCollapsed && index >= 0 && index < listCount();
+  }
   void swipeDelete(int index) override;
 #endif
   int tabCount() const override;
@@ -67,6 +70,8 @@ class LibraryListActivity final : public UiTabListActivity {
   static constexpr freeink::ui::ActionId ACTION_SEARCH = ACTION_TAB_USER;
   static constexpr freeink::ui::ActionId ACTION_REBUILD = ACTION_SEARCH + 1;
   static constexpr freeink::ui::ActionId ACTION_BACK = ACTION_REBUILD + 1;
+  static constexpr freeink::ui::ActionId ACTION_VIEW_MODE = ACTION_BACK + 1;
+  static constexpr freeink::ui::ActionId ACTION_SHELF_PAGE = ACTION_VIEW_MODE + 1;
 
   // Walk the card and write a fresh index. Blocking, with a popup: at ~70 books
   // it is well under a second, and it only runs when the index is missing or the
@@ -102,6 +107,15 @@ class LibraryListActivity final : public UiTabListActivity {
   static void searchActionTrampoline(const freeink::ui::ActionEvent& event, void* user);
   static void rebuildActionTrampoline(const freeink::ui::ActionEvent& event, void* user);
   static void backActionTrampoline(const freeink::ui::ActionEvent& event, void* user);
+  static void viewModeActionTrampoline(const freeink::ui::ActionEvent& event, void* user);
+  static void shelfPageActionTrampoline(const freeink::ui::ActionEvent& event, void* user);
+
+  bool isShelfMode() const;
+  LibraryShelfView::Mode shelfMode() const;
+  void cycleViewMode();
+  void stepShelfPage(int delta);
+  LibraryShelfView::Callbacks makeShelfCallbacks();
+  bool entryPathFor(int entry, std::string& path);
 
   // Data
   void applyFilter();
@@ -197,4 +211,5 @@ class LibraryListActivity final : public UiTabListActivity {
   // Row options modal (Recent long-press menu); owned here so it outlives the
   // touch event that opened it.
   OptionPopup optionPopup;
+  LibraryShelfView shelfView;
 };

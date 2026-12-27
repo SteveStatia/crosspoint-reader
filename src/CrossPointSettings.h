@@ -385,11 +385,20 @@ class CrossPointSettings : public PersistableStore<CrossPointSettings> {
   uint8_t showHiddenFiles = 0;
   // Show each file's extension at the end of its row in the file browser (0 = hide, 1 = show)
   uint8_t showFileExtensions = 1;
+  enum LIBRARY_VIEW_MODE {
+    LIBRARY_VIEW_LIST = 0,
+    LIBRARY_VIEW_COVER_SHELF = 1,
+    LIBRARY_VIEW_SPINE_SHELF = 2,
+    LIBRARY_VIEW_MODE_COUNT
+  };
+
   // Show the title and author read from inside each book rather than its
   // filename. Users can disable this to make index rebuilds skip EPUB parsing.
   uint8_t libraryUseMetadata = 1;
   // Library Recent tab lists only opened books, without the by-arrival list below them (0 = off, 1 = on)
   uint8_t libraryRecentOpenedOnly = 0;
+  // Library view mode (0 = List, 1 = 3x3 Cover Shelf, 2 = Spine Shelf)
+  uint8_t libraryViewMode = LIBRARY_VIEW_LIST;
   // Remove a book from the Recent Books list when its End-of-Book screen is reached (0 = off, 1 = on)
   uint8_t removeReadBooksFromRecents = 0;
   // Move epub to /Read/ folder on SD card when finished (0 = disabled, 1 = enabled)
