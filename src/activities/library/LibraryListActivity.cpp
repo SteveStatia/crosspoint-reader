@@ -811,6 +811,7 @@ void LibraryListActivity::cycleViewMode() {
         static_cast<uint8_t>((SETTINGS.libraryViewMode + 1) % CrossPointSettings::LIBRARY_VIEW_MODE_COUNT);
     SETTINGS.saveToFile();
     shelfView.reset();
+    cleanRefreshPending = true;
     if (isShelfMode()) {
       shelfView.requestEntryVisible(selectedEntry());
     } else {
@@ -1208,7 +1209,29 @@ void LibraryListActivity::drawHoldHelp() const {
 // included) whenever it is up, mirroring the FileBrowser pattern.
 void LibraryListActivity::render(RenderLock&& lock) {
   if (optionPopup.processRender(renderer, mappedInput)) return;
-  UiTabListActivity::render(std::move(lock));
+  if (!isShelfMode() && !cleanRefreshPending) {
+    UiTabListActivity::render(std::move(lock));
+    return;
+  }
+
+  renderer.clearScreen();
+  drawChrome();
+  renderUi();
+  for (int pass = 0; !isShelfMode() && activeNav().consumeRebuildNeeded() && pass < 8; ++pass) {
+    renderer.clearScreen();
+    drawChrome();
+    renderUi();
+  }
+  const bool popupWasDrawn = shelfView.consumePopupDrawn();
+  if (popupWasDrawn) {
+    renderer.clearScreen();
+    drawChrome();
+    renderUi();
+  }
+  drawFooter();
+  const bool clean = cleanRefreshPending || popupWasDrawn;
+  cleanRefreshPending = false;
+  renderer.displayBuffer(clean ? HalDisplay::HALF_REFRESH : HalDisplay::FAST_REFRESH);
 }
 
 void LibraryListActivity::drawFooter() {

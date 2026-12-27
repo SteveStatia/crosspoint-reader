@@ -38,6 +38,7 @@ class LibraryShelfView {
   void begin();
   void reset();
   void invalidateCovers();
+  bool consumePopupDrawn();
 
   int currentPage() const { return pageIndex_; }
   int totalPages(Mode mode, int totalBooks) const;
@@ -149,4 +150,5 @@ class LibraryShelfView {
   std::vector<MetricsRecord> metricsCache_;
   bool metricsLoaded_ = false;
   bool metricsDirty_ = false;
+  bool popupDrawn_ = false;
 };

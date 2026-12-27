@@ -121,6 +121,12 @@ void LibraryShelfView::invalidateCovers() {
   coverCache_.invalidate();
 }
 
+bool LibraryShelfView::consumePopupDrawn() {
+  const bool drawn = popupDrawn_;
+  popupDrawn_ = false;
+  return drawn;
+}
+
 int LibraryShelfView::totalPages(const Mode mode, const int totalBooks) const {
   if (totalBooks <= 0) return 1;
   if (mode == Mode::CoverShelf) {
@@ -294,6 +300,7 @@ void LibraryShelfView::prepareCoverPage(const LayoutMetrics& layout, const int t
   const auto showLoadingOnce = [&] {
     if (showingLoading) return;
     showingLoading = true;
+    popupDrawn_ = true;
     popupRect = GUI.drawPopup(renderer_, tr(STR_LOADING_POPUP));
     GUI.fillPopupProgress(renderer_, popupRect, 0);
   };
@@ -608,6 +615,7 @@ void LibraryShelfView::drawBookcaseChrome(const LayoutMetrics& layout, const int
   const int pW = layout.pillarW;
   const int rightX = bc.right() - pW;
 
+  renderer_.fillRect(bc.x, bc.y, bc.width, bc.height, false);
   renderer_.fillRectDither(bc.x, bc.y, pW, bc.height, Color::DarkGray);
   renderer_.fillRectDither(rightX, bc.y, pW, bc.height, Color::DarkGray);
 
@@ -739,39 +747,24 @@ void LibraryShelfView::renderCoverShelf(UiAppHost::UiScreen& screen, const Layou
       renderer_.drawRect(bookX - 3, bookY - 3, layout.coverW + 9, layout.coverH + 6, 3, true);
     }
 
-    // Progress bar or FINISHED pill on the wooden front rail beneath the book.
-    if (slot.progress == 100) {
-      const char* fin = tr(STR_LIBRARY_FINISHED);
-      const int finW = renderer_.getTextWidth(SMALL_FONT_ID, fin, EpdFontFamily::BOLD);
-      const int pillW = std::min(layout.coverW, finW + 10);
+    // Percentage or FINISHED badge on the wooden front rail beneath the book.
+    if (slot.progress == 100 || slot.progress > 0) {
+      char badgeBuf[24];
+      const char* badge = nullptr;
+      if (slot.progress == 100) {
+        badge = tr(STR_LIBRARY_FINISHED);
+      } else {
+        snprintf(badgeBuf, sizeof(badgeBuf), "%d%%", slot.progress);
+        badge = badgeBuf;
+      }
+      const int textW = renderer_.getTextWidth(SMALL_FONT_ID, badge, EpdFontFamily::BOLD);
+      const int pillW = std::min(layout.coverW, textW + 10);
       const int pillH = std::max(11, layout.railH - 4);
       const int pillX = bookX + (layout.coverW - pillW) / 2;
       const int pillY = railY + (layout.railH - pillH) / 2;
       renderer_.fillRect(pillX, pillY, pillW, pillH, false);
       renderer_.drawRect(pillX, pillY, pillW, pillH, 1, true);
-      renderer_.drawText(SMALL_FONT_ID, pillX + (pillW - finW) / 2, pillY + (pillH - smallLh) / 2, fin, true,
-                         EpdFontFamily::BOLD);
-    } else if (slot.progress > 0) {
-      char pctBuf[8];
-      snprintf(pctBuf, sizeof(pctBuf), "%d%%", slot.progress);
-      const int pctW = renderer_.getTextWidth(SMALL_FONT_ID, pctBuf, EpdFontFamily::BOLD);
-      const int pillW = layout.coverW + 2;
-      const int pillH = std::max(11, layout.railH - 4);
-      const int pillX = bookX - 1;
-      const int pillY = railY + (layout.railH - pillH) / 2;
-      renderer_.fillRect(pillX, pillY, pillW, pillH, false);
-      renderer_.drawRect(pillX, pillY, pillW, pillH, 1, true);
-
-      const int barX = pillX + 3;
-      const int barH = std::max(4, pillH - 6);
-      const int barY = pillY + (pillH - barH) / 2;
-      const int barW = std::max(10, pillW - pctW - 10);
-      renderer_.drawRect(barX, barY, barW, barH, 1, true);
-      const int innerW = std::max(1, barW - 2);
-      const int fillW = std::clamp((innerW * slot.progress) / 100, 1, innerW);
-      renderer_.fillRect(barX + 1, barY + 1, fillW, std::max(1, barH - 2), true);
-
-      renderer_.drawText(SMALL_FONT_ID, pillX + pillW - pctW - 3, pillY + (pillH - smallLh) / 2, pctBuf, true,
+      renderer_.drawText(SMALL_FONT_ID, pillX + (pillW - textW) / 2, pillY + (pillH - smallLh) / 2, badge, true,
                          EpdFontFamily::BOLD);
     }
 
@@ -785,37 +778,45 @@ void LibraryShelfView::renderCoverShelf(UiAppHost::UiScreen& screen, const Layou
 void LibraryShelfView::drawSpineText(const int spineX, const int spineW, const int textTopY, const int textBotY,
                                      const std::string& title, const std::string& author, const bool lightText) const {
   const int availH = textBotY - textTopY;
-  const int availW = spineW - 6;
+  const int availW = spineW - 4;
   if (availH < 16 || availW < 10) return;
 
   const auto savedOri = renderer_.getOrientation();
   if (savedOri != GfxRenderer::Portrait && savedOri != GfxRenderer::PortraitInverted) return;
 
   const int portraitW = renderer_.getScreenWidth();
-  const int titleLh = renderer_.getLineHeight(UI_10_FONT_ID);
-  const int authorLh = renderer_.getLineHeight(SMALL_FONT_ID);
+  const int ui10Lh = renderer_.getLineHeight(UI_10_FONT_ID);
+  const int smallLh = renderer_.getLineHeight(SMALL_FONT_ID);
 
+  int titleFontId = UI_10_FONT_ID;
+  int titleLh = ui10Lh;
   std::vector<std::string> titleLines;
-  const bool fitsOneLine = renderer_.getTextWidth(UI_10_FONT_ID, title.c_str(), EpdFontFamily::BOLD) <= availH;
-  const int neededForTwoWithAuthor = titleLh * 2 + (author.empty() ? 0 : authorLh + 2);
-  if (fitsOneLine) {
+
+  if (renderer_.getTextWidth(UI_10_FONT_ID, title.c_str(), EpdFontFamily::BOLD) <= availH && ui10Lh <= availW) {
     titleLines.push_back(title);
-  } else if (availW >= neededForTwoWithAuthor) {
-    titleLines = renderer_.wrappedText(UI_10_FONT_ID, title.c_str(), availH, 2, EpdFontFamily::BOLD);
-  } else if (author.empty() && availW >= titleLh * 2) {
-    titleLines = renderer_.wrappedText(UI_10_FONT_ID, title.c_str(), availH, 2, EpdFontFamily::BOLD);
   } else {
-    titleLines.push_back(renderer_.truncatedText(UI_10_FONT_ID, title.c_str(), availH, EpdFontFamily::BOLD));
+    titleFontId = SMALL_FONT_ID;
+    titleLh = smallLh;
+    if (renderer_.getTextWidth(SMALL_FONT_ID, title.c_str(), EpdFontFamily::BOLD) <= availH) {
+      titleLines.push_back(title);
+    } else {
+      const int maxLines = std::clamp(availW / std::max(1, smallLh), 1, 3);
+      if (maxLines >= 2) {
+        titleLines = renderer_.wrappedText(SMALL_FONT_ID, title.c_str(), availH, maxLines, EpdFontFamily::BOLD);
+      } else {
+        titleLines.push_back(renderer_.truncatedText(SMALL_FONT_ID, title.c_str(), availH, EpdFontFamily::BOLD));
+      }
+    }
   }
 
   const int titleBandW = static_cast<int>(titleLines.size()) * titleLh;
-  const bool showAuthor = !author.empty() && (titleBandW + authorLh + 1 <= availW);
+  const bool showAuthor = !author.empty() && (titleBandW + smallLh + 1 <= availW);
   std::string authorLine;
   if (showAuthor) {
     authorLine = renderer_.truncatedText(SMALL_FONT_ID, author.c_str(), availH, EpdFontFamily::REGULAR);
   }
 
-  const int totalBandW = titleBandW + (showAuthor ? authorLh + 1 : 0);
+  const int totalBandW = titleBandW + (showAuthor ? smallLh + 1 : 0);
   const int spineRightLy = portraitW - (spineX + spineW);
   int curLy = spineRightLy + (spineW - totalBandW) / 2;
 
@@ -825,9 +826,9 @@ void LibraryShelfView::drawSpineText(const int spineX, const int spineW, const i
 
   const bool drawBlack = !lightText;
   for (const auto& line : titleLines) {
-    const int lineW = renderer_.getTextWidth(UI_10_FONT_ID, line.c_str(), EpdFontFamily::BOLD);
+    const int lineW = renderer_.getTextWidth(titleFontId, line.c_str(), EpdFontFamily::BOLD);
     const int lX = textTopY + std::max(0, (availH - lineW) / 2);
-    renderer_.drawText(UI_10_FONT_ID, lX, curLy, line.c_str(), drawBlack, EpdFontFamily::BOLD);
+    renderer_.drawText(titleFontId, lX, curLy, line.c_str(), drawBlack, EpdFontFamily::BOLD);
     curLy += titleLh;
   }
 
@@ -871,31 +872,31 @@ void LibraryShelfView::renderSpineShelf(UiAppHost::UiScreen& screen, const Layou
       case 0:  // Dark banded
         lightText = true;
         renderer_.fillRect(x, y, w, h, true);
-        renderer_.drawLine(x + 2, y + 6, x + w - 3, y + 6, false);
-        renderer_.drawLine(x + 2, y + 9, x + w - 3, y + 9, false);
-        drawDiamond(renderer_, x + w / 2, y + 16, 3, false);
-        renderer_.drawLine(x + 2, y + h - 9, x + w - 3, y + h - 9, false);
-        renderer_.drawLine(x + 2, y + h - 6, x + w - 3, y + h - 6, false);
-        textTopY = y + 23;
-        textBotY = y + h - 22;
+        renderer_.drawLine(x + 2, y + 4, x + w - 3, y + 4, false);
+        renderer_.drawLine(x + 2, y + 7, x + w - 3, y + 7, false);
+        drawDiamond(renderer_, x + w / 2, y + 12, 2, false);
+        renderer_.drawLine(x + 2, y + h - 7, x + w - 3, y + h - 7, false);
+        renderer_.drawLine(x + 2, y + h - 4, x + w - 3, y + h - 4, false);
+        textTopY = y + 17;
+        textBotY = y + h - 18;
         break;
       case 1:  // Linen label
         lightText = false;
         renderer_.fillRectDither(x, y, w, h, Color::LightGray);
         renderer_.drawRect(x, y, w, h, 1, true);
-        renderer_.drawLine(x + 2, y + h - 9, x + w - 3, y + h - 9, true);
         renderer_.drawLine(x + 2, y + h - 6, x + w - 3, y + h - 6, true);
+        renderer_.drawLine(x + 2, y + h - 3, x + w - 3, y + h - 3, true);
         {
           const int px = x + 3;
           const int pw = std::max(12, w - 6);
-          const int py = y + 10;
-          const int ph = std::max(30, h - 24);
+          const int py = y + 5;
+          const int ph = std::max(30, h - 16);
           renderer_.fillRect(px, py, pw, ph, false);
           renderer_.drawRect(px, py, pw, ph, 1, true);
           textX = px;
           textW = pw;
-          textTopY = py + 4;
-          textBotY = py + ph - 10;
+          textTopY = py + 3;
+          textBotY = py + ph - 9;
         }
         break;
       case 2:  // Two-tone
@@ -903,11 +904,11 @@ void LibraryShelfView::renderSpineShelf(UiAppHost::UiScreen& screen, const Layou
         renderer_.fillRect(x, y, w, h, false);
         renderer_.drawRect(x, y, w, h, 1, true);
         {
-          const int capH = std::max(16, h / 7);
+          const int capH = std::max(12, h / 9);
           renderer_.fillRect(x, y, w, capH, true);
-          drawDiamond(renderer_, x + w / 2, y + capH / 2, 3, false);
-          textTopY = y + capH + 6;
-          textBotY = y + h - 18;
+          drawDiamond(renderer_, x + w / 2, y + capH / 2, 2, false);
+          textTopY = y + capH + 4;
+          textBotY = y + h - 13;
         }
         break;
       case 3:  // Cream paperback
@@ -915,19 +916,19 @@ void LibraryShelfView::renderSpineShelf(UiAppHost::UiScreen& screen, const Layou
         renderer_.fillRect(x, y, w, h, false);
         renderer_.drawRect(x, y, w, h, 1, true);
         renderer_.drawLine(x + 2, y + 2, x + 2, y + h - 3, true);
-        textTopY = y + 10;
-        textBotY = y + h - 18;
+        textTopY = y + 6;
+        textBotY = y + h - 13;
         break;
       default:  // Dark cloth with gray endbands
         lightText = true;
         renderer_.fillRect(x, y, w, h, true);
-        renderer_.fillRectDither(x + 1, y + 1, w - 2, 10, Color::LightGray);
-        renderer_.fillRectDither(x + 1, y + h - 11, w - 2, 10, Color::LightGray);
+        renderer_.fillRectDither(x + 1, y + 1, w - 2, 7, Color::LightGray);
+        renderer_.fillRectDither(x + 1, y + h - 8, w - 2, 7, Color::LightGray);
         renderer_.drawRect(x, y, w, h, 1, true);
-        renderer_.drawLine(x + 1, y + 11, x + w - 2, y + 11, false);
-        renderer_.drawLine(x + 1, y + h - 12, x + w - 2, y + h - 12, false);
-        textTopY = y + 16;
-        textBotY = y + h - 25;
+        renderer_.drawLine(x + 1, y + 8, x + w - 2, y + 8, false);
+        renderer_.drawLine(x + 1, y + h - 9, x + w - 2, y + h - 9, false);
+        textTopY = y + 11;
+        textBotY = y + h - 19;
         break;
     }
 
@@ -939,8 +940,8 @@ void LibraryShelfView::renderSpineShelf(UiAppHost::UiScreen& screen, const Layou
 
     // Bottom progress cue: dot when finished, micro bar when in progress.
     const int cueY = (slot.style == 1)
-                         ? (y + h - 18)
-                         : (slot.style == 4 ? (y + h - 17) : (slot.style == 0 ? (y + h - 16) : (y + h - 10)));
+                         ? (y + h - 16)
+                         : (slot.style == 4 ? (y + h - 13) : (slot.style == 0 ? (y + h - 12) : (y + h - 7)));
     if (slot.progress == 100) {
       renderer_.fillRect(x + w / 2 - 2, cueY - 2, 4, 4, !lightText);
     } else if (slot.progress > 0) {

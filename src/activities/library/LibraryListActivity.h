@@ -212,4 +212,5 @@ class LibraryListActivity final : public UiTabListActivity {
   // touch event that opened it.
   OptionPopup optionPopup;
   LibraryShelfView shelfView;
+  bool cleanRefreshPending = false;
 };
