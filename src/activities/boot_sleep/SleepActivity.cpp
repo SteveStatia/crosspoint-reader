@@ -18,12 +18,14 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <cstdint>
 #include <cstring>
 #include <functional>
 #include <limits>
 #include <string>
 
+#include "BookTextStats.h"
 #include "CrossPointSettings.h"
 #include "CrossPointState.h"
 #include "activities/reader/ReaderUtils.h"
@@ -806,6 +808,10 @@ void SleepActivity::onEnter() {
       } else {
         return renderCustomSleepScreen();
       }
+    case (CrossPointSettings::SLEEP_SCREEN_MODE::BOOK_STATS_LIST):
+      return renderBookStatsSleepScreen(false);
+    case (CrossPointSettings::SLEEP_SCREEN_MODE::BOOK_STATS_GRID):
+      return renderBookStatsSleepScreen(true);
     default:
       return renderDefaultSleepScreen();
   }
@@ -1229,4 +1235,216 @@ void SleepActivity::renderLastScreenSleepScreen() const {
 void SleepActivity::renderBlankSleepScreen() const {
   renderer.clearScreen();
   renderer.displayBuffer(kSleepClean);
+}
+
+void SleepActivity::renderBookStatsSleepScreen(const bool gridLayout) const {
+  if (APP_STATE.openEpubPath.empty() || !FsHelpers::hasEpubExtension(APP_STATE.openEpubPath)) {
+    return renderCoverSleepScreen();
+  }
+
+  Epub lastEpub(APP_STATE.openEpubPath, "/.crosspoint");
+  if (!lastEpub.load(true, true)) {
+    LOG_ERR("SLP", "Failed to load last EPUB for stats sleep screen");
+    return renderDefaultSleepScreen();
+  }
+
+  const auto stats = bookTextStats::computeRemaining(lastEpub);
+  if (!stats.valid) {
+    return renderCoverSleepScreen();
+  }
+
+  const bool originalThresholds = useOriginalCoverThresholds(renderer);
+  const std::string coverBmpPath = lastEpub.getCoverBmpPath(false, originalThresholds);
+  const bool coverGenerated =
+      lastEpub.generateCoverBmp(false, originalThresholds) || Storage.exists(coverBmpPath.c_str());
+
+  HalFile coverFile;
+  std::unique_ptr<Bitmap> coverBitmap;
+  bool hasCover = false;
+  if (coverGenerated && Storage.openFileForRead("SLP", coverBmpPath, coverFile)) {
+    coverBitmap = makeUniqueNoThrow<Bitmap>(coverFile);
+    if (coverBitmap && coverBitmap->parseHeaders() == BmpReaderError::Ok) {
+      hasCover = true;
+    } else {
+      coverBitmap.reset();
+      coverFile.close();
+    }
+  }
+
+  renderBlankSleepScreen();
+
+  const int W = renderer.getScreenWidth();
+  const int H = renderer.getScreenHeight();
+  const int pad = (W * 9) / 100;
+  const int padBottom = (H * 5) / 100;
+  constexpr int barH = 14;
+  const int barY = H - padBottom - barH;
+
+  int cx = 0;
+  int cy = 0;
+  int drawW = 0;
+  int drawH = 0;
+  if (hasCover) {
+    const int maxCoverW = gridLayout ? (W * 55) / 100 : (W * 50) / 100;
+    const int maxCoverH = gridLayout ? (H * 47) / 100 : (H * 43) / 100;
+    const int bw = renderer.bitmapWidth(*coverBitmap);
+    const int bh = renderer.bitmapHeight(*coverBitmap);
+    drawW = bw;
+    drawH = bh;
+    if (bw > 0 && bh > 0 && (bw > maxCoverW || bh > maxCoverH)) {
+      const float scale = std::min(static_cast<float>(maxCoverW) / static_cast<float>(bw),
+                                   static_cast<float>(maxCoverH) / static_cast<float>(bh));
+      drawW = std::max(1, static_cast<int>(std::floor(static_cast<float>(bw) * scale)));
+      drawH = std::max(1, static_cast<int>(std::floor(static_cast<float>(bh) * scale)));
+    }
+    cx = (W - drawW) / 2;
+    cy = (H * 4) / 100;
+    const int borderX = cx - 2;
+    const int borderY = cy - 2;
+    const int borderW = drawW + 4;
+    const int borderH = drawH + 4;
+    renderer.fillRectDither(borderX + borderW, borderY + 3, 3, borderH, Color::LightGray);
+    renderer.fillRectDither(borderX + 3, borderY + borderH, borderW - 3, 3, Color::LightGray);
+    renderer.drawBitmap(*coverBitmap, cx, cy, drawW, drawH);
+    renderer.drawRect(borderX, borderY, borderW, borderH, 2, true);
+  }
+
+  int y = hasCover ? (cy + drawH + 14) : (H * 14) / 100;
+  const int contentW = W - 2 * pad;
+  const std::string& rawTitle = lastEpub.getTitle();
+  const std::string title = rawTitle.empty() ? std::string(tr(STR_LIBRARY_UNKNOWN_TITLE)) : rawTitle;
+  const auto titleLines = renderer.wrappedText(UI_12_FONT_ID, title.c_str(), contentW, 2, EpdFontFamily::BOLD);
+  const int titleLineH = renderer.getLineHeight(UI_12_FONT_ID);
+  for (const auto& line : titleLines) {
+    renderer.drawCenteredText(UI_12_FONT_ID, y, line.c_str(), true, EpdFontFamily::BOLD);
+    y += titleLineH;
+  }
+
+  const std::string& rawAuthor = lastEpub.getAuthor();
+  if (!rawAuthor.empty()) {
+    y += 4;
+    const std::string author =
+        renderer.truncatedText(UI_10_FONT_ID, rawAuthor.c_str(), contentW, EpdFontFamily::REGULAR);
+    renderer.drawCenteredText(UI_10_FONT_ID, y, author.c_str(), true, EpdFontFamily::REGULAR);
+    y += renderer.getLineHeight(UI_10_FONT_ID);
+  }
+
+  char numBufs[4][16];
+  bookTextStats::formatWithCommas(stats.wordsLeft, numBufs[0], sizeof(numBufs[0]));
+  bookTextStats::formatWithCommas(stats.sentencesLeft, numBufs[1], sizeof(numBufs[1]));
+  bookTextStats::formatWithCommas(stats.pagesLeft, numBufs[2], sizeof(numBufs[2]));
+  bookTextStats::formatWithCommas(stats.chaptersLeft, numBufs[3], sizeof(numBufs[3]));
+  const char* labels[4] = {tr(STR_WORDS_LEFT), tr(STR_SENTENCES_LEFT), tr(STR_PAGES_LEFT), tr(STR_CHAPTERS_LEFT)};
+
+  const int availH = std::max(0, barY - y);
+  const int numLineH = renderer.getLineHeight(UI_12_FONT_ID);
+  constexpr int minGap = 10;
+
+  if (!gridLayout) {
+    const int labelLineH = renderer.getLineHeight(UI_10_FONT_ID);
+    const int maxRowH = std::max(numLineH + 10, (H * 7) / 100);
+    const int maxBlockH = std::max(4, availH - 2 * minGap);
+    const int rowH = std::min(maxRowH, maxBlockH / 4);
+    const int blockH = rowH * 4;
+    const int blockY = y + (availH - blockH) / 2;
+
+    renderer.fillRect(pad, blockY, contentW, 2, true);
+    for (int i = 0; i < 4; ++i) {
+      const int ry = blockY + i * rowH;
+      if (i > 0) renderer.fillRectDither(pad, ry, contentW, 1, Color::LightGray);
+      const int numW = renderer.getTextWidth(UI_12_FONT_ID, numBufs[i], EpdFontFamily::BOLD);
+      const std::string label =
+          renderer.truncatedText(UI_10_FONT_ID, labels[i], std::max(0, contentW - numW - 12), EpdFontFamily::REGULAR);
+      renderer.drawText(UI_10_FONT_ID, pad, ry + (rowH - labelLineH) / 2, label.c_str(), true, EpdFontFamily::REGULAR);
+      renderer.drawText(UI_12_FONT_ID, W - pad - numW, ry + (rowH - numLineH) / 2, numBufs[i], true,
+                        EpdFontFamily::BOLD);
+    }
+  } else {
+    const int labelLineH = renderer.getLineHeight(SMALL_FONT_ID);
+    const int contentH = numLineH + 4 + labelLineH;
+    const int maxCellH = std::max(contentH + 24, (H * 12) / 100);
+    const int maxGridH = std::max(2, availH - 2 * minGap);
+    const int cellH = std::min(maxCellH, maxGridH / 2);
+    const int gridH = cellH * 2;
+    const int gridY = y + (availH - gridH) / 2;
+    const int cellW = contentW / 2;
+    const int midX = pad + cellW;
+    const int midY = gridY + cellH;
+
+    renderer.fillRect(pad, gridY, contentW, 2, true);
+    renderer.fillRect(pad, gridY + gridH - 2, contentW, 2, true);
+    renderer.fillRectDither(pad, midY, contentW, 1, Color::LightGray);
+    renderer.fillRectDither(midX, gridY + 2, 1, std::max(0, gridH - 4), Color::LightGray);
+
+    for (int i = 0; i < 4; ++i) {
+      const int col = i % 2;
+      const int row = i / 2;
+      const int cellX = pad + col * cellW;
+      const int cellY = gridY + row * cellH;
+      const int startY = cellY + (cellH - contentH) / 2;
+      const int numW = renderer.getTextWidth(UI_12_FONT_ID, numBufs[i], EpdFontFamily::BOLD);
+      const std::string label =
+          renderer.truncatedText(SMALL_FONT_ID, labels[i], std::max(0, cellW - 8), EpdFontFamily::REGULAR);
+      const int lblW = renderer.getTextWidth(SMALL_FONT_ID, label.c_str(), EpdFontFamily::REGULAR);
+      renderer.drawText(UI_12_FONT_ID, cellX + (cellW - numW) / 2, startY, numBufs[i], true, EpdFontFamily::BOLD);
+      renderer.drawText(SMALL_FONT_ID, cellX + (cellW - lblW) / 2, startY + numLineH + 4, label.c_str(), true,
+                        EpdFontFamily::REGULAR);
+    }
+  }
+
+  char pctStr[8];
+  snprintf(pctStr, sizeof(pctStr), "%d%%", stats.percent);
+  const int pctW = renderer.getTextWidth(UI_10_FONT_ID, pctStr, EpdFontFamily::BOLD);
+  constexpr int pctGap = 10;
+  const int trackW = std::max(20, contentW - pctW - pctGap);
+  renderer.drawRoundedRect(pad, barY, trackW, barH, 2, barH / 2, true);
+  if (stats.percent > 0) {
+    const int innerMaxW = std::max(1, trackW - 4);
+    const int fillW = std::clamp((innerMaxW * stats.percent) / 100, std::min(4, innerMaxW), innerMaxW);
+    renderer.fillRoundedRect(pad + 2, barY + 2, fillW, barH - 4, (barH - 4) / 2, Color::Black);
+  }
+  const int pctY = barY + (barH - renderer.getLineHeight(UI_10_FONT_ID)) / 2;
+  renderer.drawText(UI_10_FONT_ID, W - pad - pctW, pctY, pctStr, true, EpdFontFamily::BOLD);
+
+  const bool hasGreyscale =
+      hasCover && coverBitmap->hasGreyscale() &&
+      SETTINGS.sleepScreenCoverFilter == CrossPointSettings::SLEEP_SCREEN_COVER_FILTER::NO_FILTER;
+  const bool absolute = hasGreyscale && renderer.grayscaleCapabilities(sleepGrayscaleMode(renderer)).supported();
+  const BwFrameKeeper bwFrame(renderer, hasGreyscale && !absolute);
+  if (!bwFrame.ready()) {
+    renderer.displayBuffer(kSleepClean);
+    return;
+  }
+  if (absolute) {
+    if (!renderer.displayGrayscaleBase(sleepGrayscaleMode(renderer))) return;
+  } else if (hasGreyscale) {
+    renderer.displayGrayscaleBase(HalDisplay::HALF_REFRESH);
+  } else {
+    renderer.displayBuffer(kSleepClean);
+  }
+
+  if (hasGreyscale) {
+    bool ready = true;
+    for (const auto plane : {GfxRenderer::GRAYSCALE_LSB, GfxRenderer::GRAYSCALE_MSB}) {
+      if (coverBitmap->rewindToData() != BmpReaderError::Ok) {
+        ready = false;
+        break;
+      }
+      if (!absolute) renderer.clearScreen(0x00);
+      renderer.setRenderMode(plane);
+      if (!renderer.drawBitmap(*coverBitmap, cx, cy, drawW, drawH)) {
+        ready = false;
+        break;
+      }
+      if (plane == GfxRenderer::GRAYSCALE_LSB)
+        renderer.copyGrayscaleLsbBuffers();
+      else
+        renderer.copyGrayscaleMsbBuffers();
+    }
+    if (ready)
+      renderer.displayGrayBuffer();
+    else
+      LOG_ERR("SLP", "Incomplete grayscale image; keeping the current display");
+    renderer.setRenderMode(GfxRenderer::BW);
+  }
 }
