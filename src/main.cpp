@@ -54,6 +54,7 @@
 #include "SdCardFontSystem.h"
 #include "activities/Activity.h"
 #include "activities/ActivityManager.h"
+#include "activities/boot_sleep/SleepActivity.h"
 #include "activities/settings/SdFirmwareUpdateActivity.h"
 #include "components/UITheme.h"
 #include "components/icons/hiResIcons.h"
@@ -374,26 +375,23 @@ const bleturner::Host host{heap,          releaseCaches, deliver, yieldForRadio,
 }  // namespace pageturner
 
 constexpr char SLEEP_FRAME_FILE[] = "/.crosspoint/sleep_frame.bin";
+constexpr char WAKE_BADGE_FRAME_FILE[] = "/.crosspoint/wake_frame.bin";
 
-static void saveSleepFrameBuffer() {
+static void saveFrameBufferTo(const char* path) {
   HalFile file;
-  if (!Storage.openFileForWrite("SLP", SLEEP_FRAME_FILE, file)) return;
+  if (!Storage.openFileForWrite("SLP", path, file)) return;
   file.write(renderer.getFrameBuffer(), renderer.getBufferSize());
   file.close();
 }
 
-static bool loadSleepFrameBuffer() {
+static bool loadFrameBufferFrom(const char* path) {
   HalFile file;
-  if (!Storage.openFileForRead("SLP", SLEEP_FRAME_FILE, file)) return false;
+  if (!Storage.openFileForRead("SLP", path, file)) return false;
   const size_t bufferSize = display.getBufferSize();
   const size_t bytesRead = file.read(display.getFrameBuffer(), bufferSize);
   file.close();
-  if (bytesRead != bufferSize) {
-    Storage.remove(SLEEP_FRAME_FILE);
-    return false;
-  }
-  Storage.remove(SLEEP_FRAME_FILE);
-  return true;
+  Storage.remove(path);
+  return bytesRead == bufferSize;
 }
 
 // Set while a sleep is in progress once its WiFi join has failed.
@@ -617,10 +615,15 @@ void enterDeepSleep(bool fromTimeout = false) {
   const bool canSaveSleepFrame = activityManager.goToSleep(fromTimeout);
 
   if (canSaveSleepFrame && isQuickResumeSleep) {
-    saveSleepFrameBuffer();
-  } else if (Storage.exists(SLEEP_FRAME_FILE)) {
-    // A stale Quick Resume frame must not replace the selected sleep screen during wake.
-    Storage.remove(SLEEP_FRAME_FILE);
+    saveFrameBufferTo(SLEEP_FRAME_FILE);
+    if (Storage.exists(WAKE_BADGE_FRAME_FILE)) Storage.remove(WAKE_BADGE_FRAME_FILE);
+  } else {
+    if (Storage.exists(SLEEP_FRAME_FILE)) Storage.remove(SLEEP_FRAME_FILE);
+    if (canSaveSleepFrame) {
+      saveFrameBufferTo(WAKE_BADGE_FRAME_FILE);
+    } else if (Storage.exists(WAKE_BADGE_FRAME_FILE)) {
+      Storage.remove(WAKE_BADGE_FRAME_FILE);
+    }
   }
 
   syncBookOnSleep(bluetoothStopped);
@@ -954,7 +957,7 @@ void setup() {
       // us in a splashless-with-no-frame loop on the next boot.
       APP_STATE.showBootScreen = true;
       APP_STATE.saveToFile();
-      if (Storage.exists(SLEEP_FRAME_FILE) && loadSleepFrameBuffer()) {
+      if (Storage.exists(SLEEP_FRAME_FILE) && loadFrameBufferFrom(SLEEP_FRAME_FILE)) {
         if (gpio.deviceIsX3()) {
           // begin() clears the X3 controller RAM, so restore the saved frame as
           // the baseline for the first reader paint without refreshing the panel.
@@ -968,6 +971,10 @@ void setup() {
           display.setGlassFrame(display.getFrameBuffer());
         }
       } else {
+        if (Storage.exists(WAKE_BADGE_FRAME_FILE) && loadFrameBufferFrom(WAKE_BADGE_FRAME_FILE)) {
+          renderer.cleanupGrayscaleWithFrameBuffer();
+          SleepActivity::showWakeSideTab(renderer);
+        }
         // With the fading fix the X3 wake refresh is not promoted to HALF, and
         // controller RAM is white; clean the retained sleep image on the first Home paint.
         cleanInitialHome = true;

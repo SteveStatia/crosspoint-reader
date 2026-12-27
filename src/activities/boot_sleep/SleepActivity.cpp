@@ -1211,10 +1211,53 @@ void SleepActivity::renderCoverSleepScreen() const {
   return (this->*renderNoCoverSleepScreen)();
 }
 
-static int sleepMoonTopY(const GfxRenderer& renderer) {
+static void getSleepSideTabPos(const GfxRenderer& renderer, int& rightEdge, int& tabY) {
   int top, right, bottom, left;
   renderer.getOrientedViewableTRBL(&top, &right, &bottom, &left);
-  return renderer.getScreenHeight() - bottom - MOONICON_HEIGHT;
+  rightEdge = renderer.getScreenWidth() - right;
+  tabY = std::max(top + 14, (renderer.getScreenHeight() * 3) / 100);
+}
+
+static void drawSleepSideTab(const GfxRenderer& renderer) {
+  int rightEdge = 0;
+  int tabY = 0;
+  getSleepSideTabPos(renderer, rightEdge, tabY);
+  constexpr int tabW = 50;
+  constexpr int tabH = 50;
+  const int tabX = rightEdge - tabW;
+  renderer.fillRoundedRect(tabX, tabY, tabW + 2, tabH, 14, true, false, true, false, Color::White);
+  renderer.drawImage(MoonIcon, tabX + (tabW - MOONICON_WIDTH) / 2, tabY + (tabH - MOONICON_HEIGHT) / 2, MOONICON_WIDTH,
+                     MOONICON_HEIGHT);
+  renderer.drawRoundedRect(tabX, tabY, tabW + 2, tabH, 2, 14, true, false, true, false, true);
+}
+
+void SleepActivity::showWakeSideTab(GfxRenderer& renderer) {
+  int rightEdge = 0;
+  int tabY = 0;
+  getSleepSideTabPos(renderer, rightEdge, tabY);
+  constexpr int sleepTabW = 50;
+  constexpr int tabH = 50;
+  const char* label = tr(STR_WAKING_UP);
+  const int textW = renderer.getTextWidth(UI_10_FONT_ID, label, EpdFontFamily::BOLD);
+  const int wakeTabW = std::max(sleepTabW, textW + 18);
+  const int clearW = std::max(sleepTabW, wakeTabW) + 4;
+  const int clearX = std::max(0, rightEdge - clearW);
+  const int clearY = std::max(0, tabY - 2);
+  const int clearH = tabH + 4;
+
+  renderer.fillRect(clearX, clearY, clearW, clearH, false);
+  const int wakeX = rightEdge - wakeTabW;
+  renderer.fillRoundedRect(wakeX, tabY, wakeTabW + 2, tabH, 14, true, false, true, false, Color::Black);
+  const int lh = renderer.getLineHeight(UI_10_FONT_ID);
+  renderer.drawText(UI_10_FONT_ID, wakeX + (wakeTabW - textW) / 2, tabY + (tabH - lh) / 2, label, false,
+                    EpdFontFamily::BOLD);
+
+  const float scale = std::max(1.0f, renderer.uiScale());
+  const int px = static_cast<int>(std::floor(clearX * scale));
+  const int py = static_cast<int>(std::floor(clearY * scale));
+  const int pw = static_cast<int>(std::ceil(clearW * scale));
+  const int ph = static_cast<int>(std::ceil(clearH * scale));
+  renderer.displayWindow(px, py, pw, ph);
 }
 
 static void drawSleepMoonIcon(const GfxRenderer& renderer) {
@@ -1288,8 +1331,7 @@ void SleepActivity::renderBookStatsSleepScreen(const bool gridLayout) const {
   const int pad = (W * 9) / 100;
   const int padBottom = (H * 5) / 100;
   constexpr int barH = 14;
-  const int moonY = sleepMoonTopY(renderer);
-  const int barY = std::min(H - padBottom - barH, moonY - barH - 4);
+  const int barY = H - padBottom - barH;
 
   int cx = 0;
   int cy = 0;
@@ -1297,7 +1339,7 @@ void SleepActivity::renderBookStatsSleepScreen(const bool gridLayout) const {
   int drawH = 0;
   if (hasCover) {
     const int maxCoverW = gridLayout ? (W * 55) / 100 : (W * 50) / 100;
-    const int maxCoverH = gridLayout ? (H * 44) / 100 : (H * 41) / 100;
+    const int maxCoverH = gridLayout ? (H * 47) / 100 : (H * 43) / 100;
     const int bw = renderer.bitmapWidth(*coverBitmap);
     const int bh = renderer.bitmapHeight(*coverBitmap);
     drawW = bw;
@@ -1309,7 +1351,7 @@ void SleepActivity::renderBookStatsSleepScreen(const bool gridLayout) const {
       drawH = std::max(1, static_cast<int>(std::floor(static_cast<float>(bh) * scale)));
     }
     cx = (W - drawW) / 2;
-    cy = (H * 3) / 100;
+    cy = (H * 4) / 100;
     const int borderX = cx - 2;
     const int borderY = cy - 2;
     const int borderW = drawW + 4;
@@ -1416,7 +1458,7 @@ void SleepActivity::renderBookStatsSleepScreen(const bool gridLayout) const {
   }
   const int pctY = barY + (barH - renderer.getLineHeight(UI_10_FONT_ID)) / 2;
   renderer.drawText(UI_10_FONT_ID, W - pad - pctW, pctY, pctStr, true, EpdFontFamily::BOLD);
-  drawSleepMoonIcon(renderer);
+  drawSleepSideTab(renderer);
 
   const bool hasGreyscale =
       hasCover && coverBitmap->hasGreyscale() &&
