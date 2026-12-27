@@ -5,7 +5,10 @@
 #include <optional>
 #include <string>
 
+#include "activities/reader/ReaderLaunchReason.h"
+
 class Epub;
+class GfxRenderer;
 struct CrossPointPosition;
 struct SavedProgressPosition;
 
@@ -62,5 +65,13 @@ bool prepareSleepSync();
 // for a manual sync. The caller has WiFi up; C3 callers also hold a
 // FrameBufferLoan with rendering locked, as for pull().
 void syncOnSleep();
+
+struct OpenSyncOutcome {
+  bool popupShown = false;
+  bool networkUsed = false;
+  bool progressUpdated = false;
+};
+
+OpenSyncOutcome syncOnOpen(const std::string& bookPath, GfxRenderer& renderer, ReaderLaunchReason launchReason);
 
 }  // namespace syncEngine

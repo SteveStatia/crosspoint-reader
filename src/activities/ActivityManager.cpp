@@ -390,7 +390,8 @@ void ActivityManager::goToPlugins() {
   replaceActivity(std::make_unique<PluginCatalogActivity>(renderer, mappedInput, /*rootMode=*/true));
 }
 
-bool ActivityManager::goToReader(std::string path, const bool allowFastInitialRefresh) {
+bool ActivityManager::goToReader(std::string path, const bool allowFastInitialRefresh,
+                                 const ReaderLaunchReason launchReason) {
   if (path.empty()) {
     goToFileBrowser("/");
     return true;
@@ -406,7 +407,8 @@ bool ActivityManager::goToReader(std::string path, const bool allowFastInitialRe
     return true;
   }
 
-  auto activity = ReaderActivity::create(renderer, mappedInput, std::move(path), allowFastInitialRefresh);
+  auto activity =
+      ReaderActivity::create(renderer, mappedInput, std::move(path), allowFastInitialRefresh, launchReason);
   if (!activity) return false;
   replaceActivity(std::move(activity));
   return true;

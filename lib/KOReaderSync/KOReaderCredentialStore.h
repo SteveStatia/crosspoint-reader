@@ -47,6 +47,7 @@ class KOReaderCredentialStore : public PersistableStore<KOReaderCredentialStore>
   bool sendMetadata = true;                                         // Send document metadata with progress sync
   bool syncClippings = false;                                       // Opt-in crosspoint-sync extension
   bool syncOnSleep = false;                                         // Sync the open book when the device sleeps
+  bool syncOnOpen = false;
   KOReaderSyncBehavior syncBehavior = KOReaderSyncBehavior::SMART;
   KOReaderServerType serverType = KOReaderServerType::CROSSPOINT;
 
@@ -107,6 +108,9 @@ class KOReaderCredentialStore : public PersistableStore<KOReaderCredentialStore>
 
   void setSyncOnSleep(bool enabled) { syncOnSleep = enabled; }
   bool getSyncOnSleep() const { return syncOnSleep; }
+
+  void setSyncOnOpen(bool enabled) { syncOnOpen = enabled; }
+  bool getSyncOnOpen() const { return syncOnOpen; }
 
   // Sync behavior
   void setSyncBehavior(KOReaderSyncBehavior behavior);

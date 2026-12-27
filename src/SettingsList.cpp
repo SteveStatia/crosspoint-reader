@@ -363,6 +363,10 @@ constexpr SettingDef SETTINGS_TABLE[] = {
              {[] { return static_cast<uint8_t>(KOREADER_STORE.getSyncOnSleep()); },
               [](uint8_t v) { KOREADER_STORE.setSyncOnSleep(v != 0); }},
              "koSyncOnSleep"),
+    koChoice(StrId::STR_SYNC_ON_OPEN, LABELS<StrId::STR_STATE_OFF, StrId::STR_STATE_ON>,
+             {[] { return static_cast<uint8_t>(KOREADER_STORE.getSyncOnOpen()); },
+              [](uint8_t v) { KOREADER_STORE.setSyncOnOpen(v != 0); }},
+             "koSyncOnOpen"),
     // --- Status Bar Settings (web-only, uses StatusBarSettingsActivity) ---
     toggle(StrId::STR_CHAPTER_PAGE_COUNT, &S::statusBarChapterPageCount, "statusBarChapterPageCount",
            StrId::STR_CUSTOMISE_STATUS_BAR),

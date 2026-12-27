@@ -1802,7 +1802,7 @@ void EpubReaderActivity::beginLoanTimeSync() {
     // Reboot straight back into this book with a clean heap (no-op on touch
     // boards, which fall through to the in-place relaunch below).
     silentRestartToReader();
-    activityManager.goToReader(bookPath);
+    activityManager.goToReader(bookPath, false, ReaderLaunchReason::InternalReload);
   });
 }
 
