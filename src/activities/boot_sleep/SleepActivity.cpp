@@ -1211,7 +1211,13 @@ void SleepActivity::renderCoverSleepScreen() const {
   return (this->*renderNoCoverSleepScreen)();
 }
 
-void SleepActivity::renderLastScreenSleepScreen() const {
+static int sleepMoonTopY(const GfxRenderer& renderer) {
+  int top, right, bottom, left;
+  renderer.getOrientedViewableTRBL(&top, &right, &bottom, &left);
+  return renderer.getScreenHeight() - bottom - MOONICON_HEIGHT;
+}
+
+static void drawSleepMoonIcon(const GfxRenderer& renderer) {
   int top, right, bottom, left;
   renderer.getOrientedViewableTRBL(&top, &right, &bottom, &left);
   // Clear the rounded bottom corner too: how far its arc cuts in at the icon's bottom row.
@@ -1222,6 +1228,10 @@ void SleepActivity::renderLastScreenSleepScreen() const {
       radius > 0 ? static_cast<int>(std::ceil(radius - std::sqrt(static_cast<float>(radius * radius - d * d)))) : 0;
   renderer.drawImage(MoonIcon, std::max(left, intrusion), renderer.getScreenHeight() - bottom - MOONICON_HEIGHT,
                      MOONICON_WIDTH, MOONICON_HEIGHT);
+}
+
+void SleepActivity::renderLastScreenSleepScreen() const {
+  drawSleepMoonIcon(renderer);
   // Only the moon differs from the displayed frame, so a differential FAST
   // update adds it without the flashing clean pass (which sweeps the panel
   // through the inverse — a full white flash on a night-mode page).
@@ -1278,7 +1288,8 @@ void SleepActivity::renderBookStatsSleepScreen(const bool gridLayout) const {
   const int pad = (W * 9) / 100;
   const int padBottom = (H * 5) / 100;
   constexpr int barH = 14;
-  const int barY = H - padBottom - barH;
+  const int moonY = sleepMoonTopY(renderer);
+  const int barY = std::min(H - padBottom - barH, moonY - barH - 4);
 
   int cx = 0;
   int cy = 0;
@@ -1286,7 +1297,7 @@ void SleepActivity::renderBookStatsSleepScreen(const bool gridLayout) const {
   int drawH = 0;
   if (hasCover) {
     const int maxCoverW = gridLayout ? (W * 55) / 100 : (W * 50) / 100;
-    const int maxCoverH = gridLayout ? (H * 47) / 100 : (H * 43) / 100;
+    const int maxCoverH = gridLayout ? (H * 44) / 100 : (H * 41) / 100;
     const int bw = renderer.bitmapWidth(*coverBitmap);
     const int bh = renderer.bitmapHeight(*coverBitmap);
     drawW = bw;
@@ -1298,7 +1309,7 @@ void SleepActivity::renderBookStatsSleepScreen(const bool gridLayout) const {
       drawH = std::max(1, static_cast<int>(std::floor(static_cast<float>(bh) * scale)));
     }
     cx = (W - drawW) / 2;
-    cy = (H * 4) / 100;
+    cy = (H * 3) / 100;
     const int borderX = cx - 2;
     const int borderY = cy - 2;
     const int borderW = drawW + 4;
@@ -1351,7 +1362,7 @@ void SleepActivity::renderBookStatsSleepScreen(const bool gridLayout) const {
     renderer.fillRect(pad, blockY, contentW, 2, true);
     for (int i = 0; i < 4; ++i) {
       const int ry = blockY + i * rowH;
-      if (i > 0) renderer.fillRectDither(pad, ry, contentW, 1, Color::LightGray);
+      if (i > 0) renderer.fillRectDither(pad, ry, contentW, 2, Color::DarkGray);
       const int numW = renderer.getTextWidth(UI_12_FONT_ID, numBufs[i], EpdFontFamily::BOLD);
       const std::string label =
           renderer.truncatedText(UI_10_FONT_ID, labels[i], std::max(0, contentW - numW - 12), EpdFontFamily::REGULAR);
@@ -1373,8 +1384,8 @@ void SleepActivity::renderBookStatsSleepScreen(const bool gridLayout) const {
 
     renderer.fillRect(pad, gridY, contentW, 2, true);
     renderer.fillRect(pad, gridY + gridH - 2, contentW, 2, true);
-    renderer.fillRectDither(pad, midY, contentW, 1, Color::LightGray);
-    renderer.fillRectDither(midX, gridY + 2, 1, std::max(0, gridH - 4), Color::LightGray);
+    renderer.fillRectDither(pad, midY, contentW, 2, Color::DarkGray);
+    renderer.fillRectDither(midX, gridY + 2, 2, std::max(0, gridH - 4), Color::DarkGray);
 
     for (int i = 0; i < 4; ++i) {
       const int col = i % 2;
@@ -1405,6 +1416,7 @@ void SleepActivity::renderBookStatsSleepScreen(const bool gridLayout) const {
   }
   const int pctY = barY + (barH - renderer.getLineHeight(UI_10_FONT_ID)) / 2;
   renderer.drawText(UI_10_FONT_ID, W - pad - pctW, pctY, pctStr, true, EpdFontFamily::BOLD);
+  drawSleepMoonIcon(renderer);
 
   const bool hasGreyscale =
       hasCover && coverBitmap->hasGreyscale() &&
